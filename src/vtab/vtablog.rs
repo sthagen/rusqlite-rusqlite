@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fallible_iterator::FallibleIterator as _;
+use fallible_streaming_iterator::FallibleStreamingIterator as _;
 
 use crate::types::Type;
 use crate::vtab::{
@@ -113,6 +113,8 @@ impl Drop for VTabLog {
     }
 }
 
+unsafe impl Send for VTabLog {}
+
 unsafe impl<'vtab> VTab<'vtab> for VTabLog {
     type Aux = ();
     type Cursor = VTabLogCursor<'vtab>;
@@ -153,7 +155,7 @@ unsafe impl<'vtab> VTab<'vtab> for VTabLog {
         }
         info.set_estimated_cost(500.);
         info.set_estimated_rows(500);
-        info.set_idx_str("idx");
+        info.set_idx_str("idx")?;
         info.set_idx_cstr(c"idx");
         if let Some(idx) = in_constraint {
             info.set_in_constraint(idx, true)?;
@@ -278,7 +280,7 @@ impl Drop for VTabLogCursor<'_> {
 }
 
 unsafe impl VTabCursor for VTabLogCursor<'_> {
-    fn filter(&mut self, idx_num: c_int, idx_str: Option<&str>, args: &Filters<'_>) -> Result<()> {
+    fn filter(&mut self, idx_num: c_int, idx_str: Option<&CStr>, args: &Filters<'_>) -> Result<()> {
         println!(
             "VTabLogCursor::filter(tab={}, cursor={}, idx_num={idx_num}, idx_str={idx_str:?}, args={})",
             self.vtab().i_inst,
@@ -287,11 +289,10 @@ unsafe impl VTabCursor for VTabLogCursor<'_> {
         );
         for (i, arg) in args.iter().enumerate() {
             if arg.data_type() == Type::Null {
-                println!(
-                    " in_values[{}]: {:?}",
-                    i,
-                    args.in_values(i)?.collect::<Vec<ValueRef>>()
-                );
+                let mut in_values = args.in_values(i)?;
+                while let Some(iv) = in_values.next()? {
+                    println!(" in_values[{}]: {:?}", i, iv.get_raw());
+                }
             }
         }
         self.row_id = 0;

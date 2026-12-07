@@ -1,5 +1,4 @@
 use std::ffi::{c_int, c_void};
-use std::slice::from_raw_parts;
 use std::{fmt, mem, ptr, str};
 
 use super::ffi::{self, sqlite3_stmt};
@@ -9,6 +8,7 @@ use super::{
 };
 use crate::bind::BindIndex;
 use crate::types::{ToSql, ToSqlOutput, Value};
+use crate::util::from_raw_parts;
 
 /// A prepared statement.
 pub struct Statement<'conn> {
@@ -99,7 +99,7 @@ impl Statement<'_> {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if binding parameters fails, the executed statement
     /// returns rows (in which case `query` should be used instead), or the
@@ -120,7 +120,7 @@ impl Statement<'_> {
     /// cannot detect, such as by calling it on a statement which _updates_
     /// a single item rather than inserting one. Please don't do that.
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if no row is inserted or many rows are inserted.
     #[inline]
@@ -330,7 +330,7 @@ impl Statement<'_> {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if binding parameters fails.
     #[inline]
@@ -364,7 +364,7 @@ impl Statement<'_> {
     /// this to get a `Result<Option<T>>` (requires that the trait
     /// `rusqlite::OptionalExtension` is imported).
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     pub fn query_row<T, P, F>(&mut self, params: P, f: F) -> Result<T>
@@ -388,7 +388,7 @@ impl Statement<'_> {
     /// this to get a `Result<Option<T>>` (requires that the trait
     /// `rusqlite::OptionalExtension` is imported).
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     pub fn query_one<T, P, F>(&mut self, params: P, f: F) -> Result<T>
@@ -409,7 +409,7 @@ impl Statement<'_> {
     /// Functionally equivalent to the `Drop` implementation, but allows
     /// callers to see any errors that occur.
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     #[inline]
@@ -432,7 +432,7 @@ impl Statement<'_> {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return Err if `name` is invalid. Will return Ok(None) if the name
     /// is valid but not a bound parameter of this statement.
@@ -454,7 +454,7 @@ impl Statement<'_> {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `None` if the column index is out of bounds or if the
     /// parameter is positional.
@@ -584,7 +584,7 @@ impl Statement<'_> {
     /// This should not generally be used outside special cases, and
     /// functions in the [`Statement::execute`] family should be preferred.
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the executed statement returns rows (in which case
     /// `query` should be used instead), or the underlying SQLite call fails.
@@ -783,11 +783,7 @@ impl Statement<'_> {
 
 impl fmt::Debug for Statement<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sql = if self.stmt.is_null() {
-            Ok("")
-        } else {
-            self.stmt.sql().unwrap().to_str()
-        };
+        let sql = self.stmt.sql().unwrap().to_str();
         f.debug_struct("Statement")
             .field("conn", self.conn)
             .field("stmt", &self.stmt)
@@ -833,7 +829,7 @@ impl Statement<'_> {
                         !text.is_null(),
                         "unexpected SQLITE_TEXT column type with NULL data"
                     );
-                    from_raw_parts(text.cast::<u8>(), len as usize)
+                    from_raw_parts(text.cast::<u8>(), len)
                 };
 
                 ValueRef::Text(s)
@@ -855,7 +851,7 @@ impl Statement<'_> {
                         !blob.is_null(),
                         "unexpected SQLITE_BLOB column type with NULL data"
                     );
-                    ValueRef::Blob(unsafe { from_raw_parts(blob.cast::<u8>(), len as usize) })
+                    ValueRef::Blob(unsafe { from_raw_parts(blob.cast::<u8>(), len) })
                 } else {
                     // The return value from sqlite3_column_blob() for a zero-length BLOB
                     // is a NULL pointer.
@@ -1262,7 +1258,7 @@ mod test {
         let db = Connection::open_in_memory()?;
         let stmt = db.prepare("SELECT ?1")?;
         stmt.bind_parameter(&1, 1)?;
-        assert_eq!(Some("SELECT 1".to_owned()), stmt.expanded_sql());
+        assert_eq!(Some("SELECT 1"), stmt.expanded_sql().as_deref());
         Ok(())
     }
 
@@ -1322,26 +1318,16 @@ mod test {
     #[test]
     fn test_empty_stmt() -> Result<()> {
         let conn = Connection::open_in_memory()?;
-        let mut stmt = conn.prepare("")?;
-        assert_eq!(0, stmt.column_count());
-        stmt.parameter_index("test")?;
-        let err = stmt.step().unwrap_err();
-        assert_eq!(err.sqlite_error_code(), Some(crate::ErrorCode::ApiMisuse));
-        assert_eq!(
-            err.sqlite_extended_error_code(),
-            Some(crate::ffi::SQLITE_MISUSE)
-        );
-        // error msg is different with sqlcipher, so we use assert_ne:
-        assert_ne!(err.to_string(), "not an error".to_owned());
-        stmt.reset()?; // SQLITE_OMIT_AUTORESET = false
-        stmt.execute([]).unwrap_err();
+        let err = conn.prepare("").unwrap_err();
+        std::assert_matches!(err, Error::Empty);
         Ok(())
     }
 
     #[test]
     fn test_comment_stmt() -> Result<()> {
         let conn = Connection::open_in_memory()?;
-        conn.prepare("/*SELECT 1;*/")?;
+        let err = conn.prepare("/*SELECT 1;*/").unwrap_err();
+        std::assert_matches!(err, Error::Empty);
         Ok(())
     }
 
@@ -1356,8 +1342,8 @@ mod test {
     #[test]
     fn test_semi_colon_stmt() -> Result<()> {
         let conn = Connection::open_in_memory()?;
-        let stmt = conn.prepare(";")?;
-        assert_eq!(0, stmt.column_count());
+        let err = conn.prepare(";").unwrap_err();
+        std::assert_matches!(err, Error::Empty);
         Ok(())
     }
 
@@ -1365,7 +1351,7 @@ mod test {
     fn test_utf16_conversion() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.pragma_update(None, "encoding", "UTF-16le")?;
-        let encoding: String = db.pragma_query_value(None, "encoding", |row| row.get(0))?;
+        let encoding: String = db.pragma_query_one(None, "encoding")?;
         assert_eq!("UTF-16le", encoding);
         db.execute_batch("CREATE TABLE foo(x TEXT)")?;
         let expected = "テスト";

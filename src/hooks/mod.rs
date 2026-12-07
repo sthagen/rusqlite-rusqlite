@@ -6,8 +6,10 @@ use std::panic::catch_unwind;
 
 use crate::ffi;
 
-use crate::{Connection, InnerConnection, Result, error::decode_result_raw};
+use crate::{Connection, InnerConnection, Result};
 
+use crate::util::cstr_from_ptr;
+use crate::wal::CheckpointMode;
 #[cfg(feature = "preupdate_hook")]
 pub use preupdate_hook::*;
 
@@ -387,7 +389,7 @@ impl Connection {
     /// both invoke `sqlite3_wal_hook()` and will overwrite any prior `sqlite3_wal_hook()` settings.
     pub fn wal_hook<F>(&mut self, hook: Option<F>) -> Result<()>
     where
-        F: FnMut(&Wal, c_int) -> Result<()> + Send + 'static,
+        F: FnMut(&mut Wal, c_int) -> Result<()> + Send + 'static,
     {
         unsafe extern "C" fn wal_hook_callback<F>(
             client_data: *mut c_void,
@@ -396,17 +398,20 @@ impl Connection {
             pages: c_int,
         ) -> c_int
         where
-            F: FnMut(&Wal, c_int) -> Result<()>,
+            F: FnMut(&mut Wal, c_int) -> Result<()>,
         {
             unsafe {
-                let wal = Wal { db, db_name };
                 catch_unwind(|| {
                     let hook_fn: *mut F = client_data.cast::<F>();
-                    match (*hook_fn)(&wal, pages) {
+                    let mut wal = Wal {
+                        db: InnerConnection::new(db, false),
+                        db_name,
+                    };
+                    match (*hook_fn)(&mut wal, pages) {
                         Ok(()) => ffi::SQLITE_OK,
                         Err(e) => e
                             .sqlite_error()
-                            .map_or(ffi::SQLITE_ERROR, |x| x.extended_code),
+                            .map_or(ffi::SQLITE_ERROR, |x| x.extended_code.into()),
                     }
                 })
                 .unwrap_or_default()
@@ -415,7 +420,11 @@ impl Connection {
         let x = hook.as_ref().map(|_| wal_hook_callback::<F> as _);
         let mut c = self.db.borrow_mut();
         c.set_clientdata(c"sqlite3_wal_hook", hook, |db, bh| unsafe {
-            ffi::sqlite3_wal_hook(db, x, bh);
+            if bh.is_null() {
+                ffi::sqlite3_wal_hook(db, None, bh);
+            } else {
+                ffi::sqlite3_wal_hook(db, x, bh);
+            }
             ffi::SQLITE_OK
         })?;
         Ok(())
@@ -447,53 +456,23 @@ impl Connection {
     }
 }
 
-/// Checkpoint mode
-#[derive(Clone, Copy)]
-#[repr(i32)]
-#[non_exhaustive]
-pub enum CheckpointMode {
-    /// Do as much as possible w/o blocking
-    PASSIVE = ffi::SQLITE_CHECKPOINT_PASSIVE,
-    /// Wait for writers, then checkpoint
-    FULL = ffi::SQLITE_CHECKPOINT_FULL,
-    /// Like FULL but wait for readers
-    RESTART = ffi::SQLITE_CHECKPOINT_RESTART,
-    /// Like RESTART but also truncate WAL
-    TRUNCATE = ffi::SQLITE_CHECKPOINT_TRUNCATE,
-    /// Do no work at all
-    #[cfg(feature = "modern_sqlite")] // 3.51.0
-    NOOP = -1, //ffi::SQLITE_CHECKPOINT_NOOP,
-}
-
 /// Write-Ahead Log
 pub struct Wal {
-    db: *mut ffi::sqlite3,
+    db: InnerConnection,
     db_name: *const c_char,
 }
 
 impl Wal {
     /// Checkpoint a database
-    pub fn checkpoint(&self) -> Result<()> {
-        unsafe { decode_result_raw(self.db, ffi::sqlite3_wal_checkpoint(self.db, self.db_name)) }
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.checkpoint_v2(CheckpointMode::default())?;
+        Ok(())
     }
 
     /// Checkpoint a database
-    pub fn checkpoint_v2(&self, mode: CheckpointMode) -> Result<(c_int, c_int)> {
-        let mut n_log = 0;
-        let mut n_ckpt = 0;
-        unsafe {
-            decode_result_raw(
-                self.db,
-                ffi::sqlite3_wal_checkpoint_v2(
-                    self.db,
-                    self.db_name,
-                    mode as c_int,
-                    &raw mut n_log,
-                    &raw mut n_ckpt,
-                ),
-            )?;
-        };
-        Ok((n_log, n_ckpt))
+    pub fn checkpoint_v2(&mut self, mode: CheckpointMode) -> Result<(c_int, c_int)> {
+        self.db
+            .wal_checkpoint_v2(Some(unsafe { CStr::from_ptr(self.db_name) }), mode)
     }
 
     /// Name of the database that was written to
@@ -543,7 +522,11 @@ impl InnerConnection {
         }
         let x = hook.as_ref().map(|_| call_boxed_closure::<F> as _);
         self.set_clientdata(c"sqlite3_commit_hook", hook, |db, bh| unsafe {
-            ffi::sqlite3_commit_hook(db, x, bh);
+            if bh.is_null() {
+                ffi::sqlite3_commit_hook(db, None, bh);
+            } else {
+                ffi::sqlite3_commit_hook(db, x, bh);
+            }
             ffi::SQLITE_OK
         })?;
         Ok(())
@@ -587,7 +570,11 @@ impl InnerConnection {
 
         let x = hook.as_ref().map(|_| call_boxed_closure::<F> as _);
         self.set_clientdata(c"sqlite3_rollback_hook", hook, |db, bh| unsafe {
-            ffi::sqlite3_rollback_hook(db, x, bh);
+            if bh.is_null() {
+                ffi::sqlite3_rollback_hook(db, None, bh);
+            } else {
+                ffi::sqlite3_rollback_hook(db, x, bh);
+            }
             ffi::SQLITE_OK
         })?;
         Ok(())
@@ -635,7 +622,11 @@ impl InnerConnection {
 
         let x = hook.as_ref().map(|_| call_boxed_closure::<F> as _);
         self.set_clientdata(c"sqlite3_update_hook", hook, |db, bh| unsafe {
-            ffi::sqlite3_update_hook(db, x, bh);
+            if bh.is_null() {
+                ffi::sqlite3_update_hook(db, None, bh);
+            } else {
+                ffi::sqlite3_update_hook(db, x, bh);
+            }
             ffi::SQLITE_OK
         })?;
         Ok(())
@@ -680,7 +671,11 @@ impl InnerConnection {
 
         let x = handler.as_ref().map(|_| call_boxed_closure::<F> as _);
         self.set_clientdata(c"sqlite3_progress_handler", handler, |db, bh| unsafe {
-            ffi::sqlite3_progress_handler(db, num_ops, x, bh);
+            if bh.is_null() {
+                ffi::sqlite3_progress_handler(db, num_ops, None, bh);
+            } else {
+                ffi::sqlite3_progress_handler(db, num_ops, x, bh);
+            }
             ffi::SQLITE_OK
         })?;
         Ok(())
@@ -736,7 +731,7 @@ impl InnerConnection {
                     let boxed_hook: *mut F = p_arg.cast::<F>();
                     (*boxed_hook)(auth_ctx)
                 })
-                .map_or_else(|_| ffi::SQLITE_ERROR, Authorization::into_raw)
+                .map_or(ffi::SQLITE_ERROR, Authorization::into_raw)
             }
         }
 
@@ -744,32 +739,26 @@ impl InnerConnection {
             .as_ref()
             .map(|_| call_boxed_closure::<'c, F> as _);
         self.set_clientdata(c"sqlite3_set_authorizer", authorizer, |db, bh| unsafe {
-            ffi::sqlite3_set_authorizer(db, x_auth, bh)
+            if bh.is_null() {
+                ffi::sqlite3_set_authorizer(db, None, bh)
+            } else {
+                ffi::sqlite3_set_authorizer(db, x_auth, bh)
+            }
         })?;
         Ok(())
     }
 }
 
-unsafe fn expect_utf8<'a>(p_str: *const c_char, description: &'static str) -> &'a str {
-    unsafe {
-        expect_optional_utf8(p_str, description)
-            .unwrap_or_else(|| panic!("received empty {description}"))
-    }
+fn expect_utf8<'a>(p_str: *const c_char, description: &'static str) -> &'a str {
+    expect_optional_utf8(p_str, description)
+        .unwrap_or_else(|| panic!("received empty {description}"))
 }
 
-unsafe fn expect_optional_utf8<'a>(
-    p_str: *const c_char,
-    description: &'static str,
-) -> Option<&'a str> {
-    if p_str.is_null() {
-        return None;
-    }
-    unsafe {
-        CStr::from_ptr(p_str)
-            .to_str()
+fn expect_optional_utf8<'a>(p_str: *const c_char, description: &'static str) -> Option<&'a str> {
+    cstr_from_ptr(p_str).map(|s| {
+        s.to_str()
             .unwrap_or_else(|_| panic!("received non-utf8 string as {description}"))
-            .into()
-    }
+    })
 }
 
 #[cfg(all(test, not(miri)))]
@@ -900,7 +889,7 @@ mod test {
         db.execute_batch("DROP TABLE foo").unwrap_err();
 
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
-        db.execute_batch("PRAGMA user_version=1")?; // Disallowed by first authorizer, but it's now removed.
+        db.pragma_update(None, "user_version", 1)?; // Disallowed by first authorizer, but it's now removed.
 
         Ok(())
     }
@@ -920,7 +909,7 @@ mod test {
         assert_eq!(journal_mode, "wal");
 
         static CALLED: AtomicBool = AtomicBool::new(false);
-        db.wal_hook(Some(|wal: &'_ Wal, pages| {
+        db.wal_hook(Some(|wal: &'_ mut Wal, pages| {
             assert_eq!(wal.name(), MAIN_DB);
             assert!(pages > 0);
             CALLED.swap(true, Ordering::Relaxed);
@@ -929,7 +918,7 @@ mod test {
         db.execute_batch("CREATE TABLE x(c);")?;
         assert!(CALLED.load(Ordering::Relaxed));
 
-        db.wal_hook(Some(|wal: &'_ Wal, pages| {
+        db.wal_hook(Some(|wal: &'_ mut Wal, pages| {
             assert!(pages > 0);
             let (log, ckpt) = wal.checkpoint_v2(super::CheckpointMode::TRUNCATE)?;
             assert_eq!(log, 0);
@@ -938,7 +927,7 @@ mod test {
         }))?;
         db.execute_batch("CREATE TABLE y(c);")?;
 
-        db.wal_hook(None::<fn(&Wal, std::ffi::c_int) -> Result<()>>)
+        db.wal_hook(None::<fn(&mut Wal, std::ffi::c_int) -> Result<()>>)
     }
 
     #[test]

@@ -92,15 +92,11 @@ pub enum Error {
     /// any or insert many.
     StatementChangedRows(usize),
 
-    /// Error returned by
-    /// [`functions::Context::get`](crate::functions::Context::get) when the
-    /// function argument cannot be converted to the requested type.
-    #[cfg(feature = "functions")]
-    InvalidFunctionParameterType(usize, Type),
-    /// Error returned by [`vtab::Values::get`](crate::vtab::Values::get) when
-    /// the filter argument cannot be converted to the requested type.
-    #[cfg(feature = "vtab")]
-    InvalidFilterParameterType(usize, Type),
+    /// Error returned by:
+    /// - [`functions::Context::get`](crate::functions::Context::get) when the function argument cannot be converted to the requested type.
+    /// - or [`vtab::Values::get`](crate::vtab::Values::get) when the filter argument cannot be converted to the requested type.
+    #[cfg(any(feature = "functions", feature = "vtab"))]
+    InvalidParameterType(usize, Type),
 
     /// An error case available for implementors of custom user functions (e.g.,
     /// [`create_scalar_function`](crate::Connection::create_scalar_function)).
@@ -111,6 +107,8 @@ pub enum Error {
     /// [`ToSql`](crate::types::ToSql) trait.
     ToSqlConversionFailure(Box<dyn error::Error + Send + Sync + 'static>),
 
+    /// Empty or comment only SQL
+    Empty,
     /// Error when the SQL is not a `SELECT`, is not read-only.
     InvalidQuery,
 
@@ -182,16 +180,11 @@ impl PartialEq for Error {
                 i1 == i2 && t1 == t2 && n1 == n2
             }
             (Self::StatementChangedRows(n1), Self::StatementChangedRows(n2)) => n1 == n2,
-            #[cfg(feature = "functions")]
-            (
-                Self::InvalidFunctionParameterType(i1, t1),
-                Self::InvalidFunctionParameterType(i2, t2),
-            ) => i1 == i2 && t1 == t2,
-            #[cfg(feature = "vtab")]
-            (
-                Self::InvalidFilterParameterType(i1, t1),
-                Self::InvalidFilterParameterType(i2, t2),
-            ) => i1 == i2 && t1 == t2,
+            #[cfg(any(feature = "functions", feature = "vtab"))]
+            (Self::InvalidParameterType(i1, t1), Self::InvalidParameterType(i2, t2)) => {
+                i1 == i2 && t1 == t2
+            }
+            (Self::Empty, Self::Empty) => true,
             (Self::InvalidQuery, Self::InvalidQuery) => true,
             #[cfg(feature = "vtab")]
             (Self::ModuleError(s1), Self::ModuleError(s2)) => s1 == s2,
@@ -318,17 +311,17 @@ impl fmt::Display for Error {
             ),
             Self::StatementChangedRows(i) => write!(f, "Query changed {i} rows"),
 
-            #[cfg(feature = "functions")]
-            Self::InvalidFunctionParameterType(i, ref t) => {
-                write!(f, "Invalid function parameter type {t} at index {i}")
-            }
-            #[cfg(feature = "vtab")]
-            Self::InvalidFilterParameterType(i, ref t) => {
-                write!(f, "Invalid filter parameter type {t} at index {i}")
+            #[cfg(any(feature = "functions", feature = "vtab"))]
+            Self::InvalidParameterType(i, ref t) => {
+                write!(
+                    f,
+                    "Invalid function or filter parameter type {t} at index {i}"
+                )
             }
             #[cfg(feature = "functions")]
             Self::UserFunctionError(ref err) => err.fmt(f),
             Self::ToSqlConversionFailure(ref err) => err.fmt(f),
+            Self::Empty => write!(f, "SQL is empty or comment only"),
             Self::InvalidQuery => write!(f, "Query is not read-only"),
             #[cfg(feature = "vtab")]
             Self::ModuleError(ref desc) => write!(f, "{desc}"),
@@ -370,13 +363,12 @@ impl error::Error for Error {
             | Self::InvalidPath(_)
             | Self::InvalidParameterCount(..)
             | Self::StatementChangedRows(_)
+            | Self::Empty
             | Self::InvalidQuery
             | Self::MultipleStatement => None,
 
-            #[cfg(feature = "functions")]
-            Self::InvalidFunctionParameterType(..) => None,
-            #[cfg(feature = "vtab")]
-            Self::InvalidFilterParameterType(..) => None,
+            #[cfg(any(feature = "functions", feature = "vtab"))]
+            Self::InvalidParameterType(..) => None,
 
             #[cfg(feature = "functions")]
             Self::UserFunctionError(ref err) => Some(&**err),
@@ -426,7 +418,7 @@ impl Error {
     #[inline]
     #[must_use]
     pub fn sqlite_extended_error_code(&self) -> Option<c_int> {
-        self.sqlite_error().map(|error| error.extended_code)
+        self.sqlite_error().map(|error| error.extended_code.into())
     }
 }
 
@@ -461,13 +453,9 @@ unsafe fn error_msg(db: *mut ffi::sqlite3, code: c_int) -> Option<String> {
     unsafe {
         if db.is_null() || ffi::sqlite3_errcode(db) != code {
             let err_str = ffi::sqlite3_errstr(code);
-            if err_str.is_null() {
-                None
-            } else {
-                Some(errmsg_to_string(err_str))
-            }
+            errmsg_to_string(err_str)
         } else {
-            Some(errmsg_to_string(ffi::sqlite3_errmsg(db)))
+            errmsg_to_string(ffi::sqlite3_errmsg(db))
         }
     }
 }
@@ -516,18 +504,22 @@ pub fn check(code: c_int) -> Result<()> {
 /// Transform Rust error to SQLite error (message and code).
 /// # Safety
 /// This function is unsafe because it uses raw pointer
-pub unsafe fn to_sqlite_error(e: &Error, err_msg: *mut *mut c_char) -> c_int {
+pub unsafe fn to_sqlite_error(
+    db: *mut ffi::sqlite3,
+    e: &Error,
+    err_msg: *mut *mut c_char,
+) -> c_int {
     use crate::util::alloc;
 
     match e {
         Error::SqliteFailure(err, s) => {
             if let Some(s) = s {
-                unsafe { *err_msg = alloc(s) };
+                unsafe { *err_msg = alloc(db, s).unwrap_or_default() };
             }
-            err.extended_code
+            err.extended_code.into()
         }
         err => {
-            unsafe { *err_msg = alloc(&err.to_string()) };
+            unsafe { *err_msg = alloc(db, err).unwrap_or_default() };
             ffi::SQLITE_ERROR
         }
     }

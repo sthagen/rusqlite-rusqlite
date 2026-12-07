@@ -70,6 +70,7 @@ struct ArrayTab {
     /// Base class. Must be first
     base: ffi::sqlite3_vtab,
 }
+unsafe impl Send for ArrayTab {}
 
 unsafe impl<'vtab> VTab<'vtab> for ArrayTab {
     type Aux = ();
@@ -118,6 +119,14 @@ unsafe impl<'vtab> VTab<'vtab> for ArrayTab {
             info.set_estimated_rows(2_147_483_647);
             info.set_idx_num(0);
         }
+        // If sqlite wants ORDER BY rowid, tell it we've already done that, so it doesn't sort.
+        if info.num_of_order_by() == 1
+            && let Some(o) = info.order_bys().next()
+            && o.column() == -1
+            && !o.is_order_by_desc()
+        {
+            info.set_order_by_consumed(true);
+        }
         Ok(true)
     }
 
@@ -148,7 +157,12 @@ impl ArrayTabCursor<'_> {
     }
 }
 unsafe impl VTabCursor for ArrayTabCursor<'_> {
-    fn filter(&mut self, idx_num: c_int, _idx_str: Option<&str>, args: &Filters<'_>) -> Result<()> {
+    fn filter(
+        &mut self,
+        idx_num: c_int,
+        _idx_str: Option<&CStr>,
+        args: &Filters<'_>,
+    ) -> Result<()> {
         if idx_num > 0 {
             self.ptr = unsafe { args.get_pointer(0, ARRAY_TYPE) };
         } else {

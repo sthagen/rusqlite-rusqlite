@@ -68,6 +68,7 @@ struct CsvTab {
     /// Offset to start of data
     offset_first_row: csv::Position,
 }
+unsafe impl Send for CsvTab {}
 
 impl CsvTab {
     fn reader(&self) -> Result<csv::Reader<File>, csv::Error> {
@@ -295,7 +296,7 @@ unsafe impl VTabCursor for CsvTabCursor<'_> {
     fn filter(
         &mut self,
         _idx_num: c_int,
-        _idx_str: Option<&str>,
+        _idx_str: Option<&CStr>,
         _args: &Filters<'_>,
     ) -> Result<()> {
         {

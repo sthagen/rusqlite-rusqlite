@@ -421,7 +421,7 @@ impl Connection {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     #[inline]
@@ -433,7 +433,7 @@ impl Connection {
     ///
     /// See [`transaction`](Connection::transaction).
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     #[inline]
@@ -471,7 +471,7 @@ impl Connection {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails. The specific
     /// error returned if transactions are nested is currently unspecified.
@@ -501,7 +501,7 @@ impl Connection {
     /// }
     /// ```
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     #[inline]
@@ -513,7 +513,7 @@ impl Connection {
     ///
     /// See [`savepoint`](Connection::savepoint).
     ///
-    /// # Failure
+    /// # Errors
     ///
     /// Will return `Err` if the underlying SQLite call fails.
     #[inline]
@@ -598,10 +598,10 @@ mod test {
             Error::SqliteFailure(
                 crate::ffi::Error {
                     code: crate::ErrorCode::Unknown,
-                    extended_code: crate::ffi::SQLITE_ERROR,
+                    extended_code,
                 },
                 Some(msg),
-            ) if msg.contains("transaction")
+            ) if msg.contains("transaction") && extended_code == crate::ffi::SQLITE_ERROR.try_into().unwrap()
         );
     }
 
@@ -807,7 +807,7 @@ mod test {
         assert_eq!(TransactionState::None, db.transaction_state(DEFAULT_NAME)?);
         db.execute_batch("BEGIN")?;
         assert_eq!(TransactionState::None, db.transaction_state(DEFAULT_NAME)?);
-        let _: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let _: i32 = db.pragma_query_one(None, "user_version")?;
         assert_eq!(TransactionState::Read, db.transaction_state(DEFAULT_NAME)?);
         db.pragma_update(None, "user_version", 1)?;
         assert_eq!(TransactionState::Write, db.transaction_state(DEFAULT_NAME)?);

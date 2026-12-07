@@ -10,6 +10,7 @@ use super::{Connection, InterruptHandle, Name, OpenFlags, PrepFlags, Result};
 use crate::error::{Error, decode_result_raw, error_from_handle, error_with_offset};
 use crate::raw_statement::RawStatement;
 use crate::statement::Statement;
+use crate::util::cstr_from_ptr;
 use crate::version_number;
 
 pub struct InnerConnection {
@@ -166,7 +167,7 @@ impl InnerConnection {
             } else {
                 let message = super::errmsg_to_string(errmsg);
                 ffi::sqlite3_free(errmsg.cast::<c_void>());
-                Err(crate::error::error_from_sqlite_code(r, Some(message)))
+                Err(crate::error::error_from_sqlite_code(r, message))
             }
         }
     }
@@ -181,11 +182,9 @@ impl InnerConnection {
         conn: &'a Connection,
         sql: &str,
         flags: PrepFlags,
-    ) -> Result<(Statement<'a>, usize)> {
+    ) -> Result<(Option<Statement<'a>>, usize)> {
         let mut c_stmt: *mut ffi::sqlite3_stmt = ptr::null_mut();
-        let Ok(len) = c_int::try_from(sql.len()) else {
-            return Err(err!(ffi::SQLITE_TOOBIG));
-        };
+        let len = c_int::try_from(sql.len()).map_err(|e| err!(ffi::SQLITE_TOOBIG, "{}", e))?;
         let c_sql = sql.as_bytes().as_ptr().cast::<c_char>();
         let mut c_tail: *const c_char = ptr::null();
         let r = cfg_select! {
@@ -245,7 +244,11 @@ impl InnerConnection {
             }
         };
         Ok((
-            Statement::new(conn, unsafe { RawStatement::new(c_stmt) }),
+            if c_stmt.is_null() {
+                None
+            } else {
+                Some(Statement::new(conn, unsafe { RawStatement::new(c_stmt) }))
+            },
             tail,
         ))
     }
@@ -349,6 +352,8 @@ impl InnerConnection {
     ) -> Result<*mut T> {
         let name = name.as_cstr()?;
         let ptr = data.map_or(ptr::null_mut(), |d| Box::into_raw(Box::new(d)));
+        // we call `sqlite3_set_clientdata` (which frees previous data) after `preset` to make sure
+        // that SQLite doesn't have a dangling pointer to the previous data.
         let res = self.decode_result(preset(self.db, ptr.cast()));
         if res.is_err() {
             if !ptr.is_null() {
@@ -356,7 +361,7 @@ impl InnerConnection {
             }
             res?;
         }
-        self.decode_result(unsafe {
+        let res = self.decode_result(unsafe {
             ffi::sqlite3_set_clientdata(
                 self.db,
                 name.as_ptr(),
@@ -367,7 +372,12 @@ impl InnerConnection {
                     Some(crate::util::free_boxed_value::<T>)
                 },
             )
-        })?;
+        });
+        // if `sqlite3_set_clientdata` fails, reset:
+        if res.is_err() {
+            preset(self.db, ptr::null_mut());
+            res?;
+        }
         Ok(ptr)
     }
     pub unsafe fn get_clientdata<T, N: Name>(&self, name: N) -> Result<*mut T> {
@@ -388,14 +398,8 @@ pub(crate) unsafe fn db_filename<N: Name>(
     db_name: N,
 ) -> Option<&str> {
     let db_name = db_name.as_cstr().unwrap();
-    unsafe {
-        let db_filename = ffi::sqlite3_db_filename(ptr, db_name.as_ptr());
-        if db_filename.is_null() {
-            None
-        } else {
-            CStr::from_ptr(db_filename).to_str().ok()
-        }
-    }
+    let db_filename = unsafe { ffi::sqlite3_db_filename(ptr, db_name.as_ptr()) };
+    cstr_from_ptr(db_filename).and_then(|s| s.to_str().ok())
 }
 
 impl Drop for InnerConnection {
@@ -430,7 +434,7 @@ fn ensure_safe_sqlite_threading_mode() -> Result<()> {
     // returns for its mutex allocation function in Single-thread mode.
     const SQLITE_SINGLETHREADED_MUTEX_MAGIC: usize = 8;
     let is_singlethreaded = unsafe {
-        let mutex_ptr = ffi::sqlite3_mutex_alloc(0);
+        let mutex_ptr = ffi::sqlite3_mutex_alloc(ffi::SQLITE_MUTEX_FAST);
         let is_singlethreaded = mutex_ptr as usize == SQLITE_SINGLETHREADED_MUTEX_MAGIC;
         ffi::sqlite3_mutex_free(mutex_ptr);
         is_singlethreaded

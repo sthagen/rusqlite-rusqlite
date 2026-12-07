@@ -1,10 +1,10 @@
 [package]
 name = "rusqlite"
 # Note: Update version in README.md when you change this.
-version = "0.40.1"
+version = "0.43.0"
 authors = ["The rusqlite developers"]
 edition = "2024"
-rust-version = "1.88.0"
+rust-version = "1.89.0"
 description = "Ergonomic wrapper for SQLite"
 repository = "https://github.com/rusqlite/rusqlite"
 documentation = "https://docs.rs/rusqlite/"
@@ -43,6 +43,8 @@ backup = []
 blob = []
 # Prepared statements cache by connection (like https://www.sqlite.org/tclsqlite.html#cache)
 cache = ["hashlink"]
+# SQLCipher
+codec = []
 # sqlite3_create_collation_v2
 collation = []
 # sqlite3_create_function_v2
@@ -50,28 +52,28 @@ functions = []
 # sqlite3_log / sqlite3_trace_v2
 trace = []
 # Use bundled SQLite sources (instead of the one provided by your OS / distribution)
-bundled = ["libsqlite3-sys?/bundled", "modern_sqlite"]
+bundled = ["libsqlite3-sys/bundled", "modern_sqlite"]
 # Use SQLCipher instead of SQLite
-bundled-sqlcipher = ["libsqlite3-sys?/bundled-sqlcipher", "bundled"]
+bundled-sqlcipher = ["libsqlite3-sys/bundled-sqlcipher", "bundled", "codec"]
 bundled-sqlcipher-vendored-openssl = [
-    "libsqlite3-sys?/bundled-sqlcipher-vendored-openssl",
+    "libsqlite3-sys/bundled-sqlcipher-vendored-openssl",
     "bundled-sqlcipher",
 ]
-buildtime_bindgen = ["libsqlite3-sys?/buildtime_bindgen", "sqlite-wasm-rs?/bindgen"]
+buildtime_bindgen = ["libsqlite3-sys/buildtime_bindgen"]
 # sqlite3_limit
 limits = []
 # Used to generate a cdylib
-loadable_extension = ["libsqlite3-sys?/loadable_extension"]
+loadable_extension = ["libsqlite3-sys/loadable_extension"]
 # sqlite3_commit_hook, sqlite3_rollback_hook, ...
-hooks = []
+hooks = ["wal"]
 # if SQLITE_ENABLE_PREUPDATE_HOOK
-preupdate_hook = ["libsqlite3-sys?/preupdate_hook", "hooks"]
+preupdate_hook = ["libsqlite3-sys/preupdate_hook", "hooks"]
 # u64, usize, NonZeroU64, NonZeroUsize
 fallible_uint = []
 i128_blob = []
-sqlcipher = ["libsqlite3-sys?/sqlcipher"]
+sqlcipher = ["libsqlite3-sys/sqlcipher"]
 # SQLITE_ENABLE_UNLOCK_NOTIFY
-unlock_notify = ["libsqlite3-sys?/unlock_notify"]
+unlock_notify = ["libsqlite3-sys/unlock_notify"]
 # if not SQLITE_OMIT_VIRTUALTABLE
 # sqlite3_vtab
 vtab = []
@@ -80,7 +82,7 @@ csvtab = ["csv", "vtab"]
 array = ["vtab", "pointer"]
 # if SQLITE_ENABLE_SESSION
 # session extension
-session = ["libsqlite3-sys?/session", "hooks"]
+session = ["libsqlite3-sys/session", "hooks"]
 # if not SQLITE_OMIT_WINDOWFUNC
 # sqlite3_create_window_function
 window = ["functions"]
@@ -89,22 +91,25 @@ series = ["vtab"]
 # check for invalid query.
 extra_check = []
 # ]3.45.3, last]
-modern_sqlite = ["libsqlite3-sys?/bundled_bindings"]
-in_gecko = ["modern_sqlite", "libsqlite3-sys?/in_gecko"]
-bundled-windows = ["libsqlite3-sys?/bundled-windows"]
+modern_sqlite = ["libsqlite3-sys/bundled_bindings"]
+in_gecko = ["modern_sqlite", "libsqlite3-sys/in_gecko"]
+bundled-windows = ["libsqlite3-sys/bundled-windows"]
 # Build bundled sqlite with -fsanitize=address
-with-asan = ["libsqlite3-sys?/with-asan"]
+with-asan = ["libsqlite3-sys/with-asan"]
 # if SQLITE_ENABLE_COLUMN_METADATA
-column_metadata = ["libsqlite3-sys?/column_metadata"]
+column_metadata = ["libsqlite3-sys/column_metadata"]
 # if not SQLITE_OMIT_DECLTYPE
 column_decltype = []
-wasm32-wasi-vfs = ["libsqlite3-sys?/wasm32-wasi-vfs"]
+wasm32-wasi-vfs = ["libsqlite3-sys/wasm32-wasi-vfs"]
+wasm-bindgen = ["libsqlite3-sys/wasm-bindgen"]
 # if not SQLITE_OMIT_DESERIALIZE
 serialize = []
 # pointer passing interfaces: 3.20.0
 pointer = []
-# On wasm32-unknown-unknown builds use the sqlite-wasm-rs crate instead of libsqlite3-sys
-ffi-sqlite-wasm-rs = ["dep:sqlite-wasm-rs"]
+# On wasm32-unknown-unknown builds link SQLite through sqlite-wasm-rs
+ffi-sqlite-wasm-rs = ["libsqlite3-sys/bundled-wasm"]
+# sqlite3_wal_checkpoint_v2
+wal = []
 
 # Helper feature for enabling most non-build-related optional features
 # or dependencies (except `session`). This is useful for running tests / clippy
@@ -115,7 +120,6 @@ modern-full = [
     "backup",
     "blob",
     "modern_sqlite",
-    "chrono",
     "collation",
     "column_metadata",
     "column_decltype",
@@ -136,6 +140,7 @@ modern-full = [
     "url",
     "uuid",
     "vtab",
+    "wal",
     "window",
 ]
 
@@ -144,7 +149,7 @@ default = ["cache", "ffi-sqlite-wasm-rs"]
 
 [dependencies]
 # Jiff Date/Time/Timestamp persistence
-jiff = { version = "0.2", optional = true, default-features = false, features = [
+jiff = { version = "1.0", optional = true, default-features = false, features = [
     "std",
 ] }
 # Date/Time/Timestamp persistence
@@ -156,12 +161,12 @@ time = { version = "0.3.47", features = [
 bitflags = "2.6.0"
 # LRU cache of statement
 hashlink = { version = "0.12", optional = true }
-# Chrono Date/Time/Timestamp persistence
+# deprecated, use jiff or time instead
 chrono = { version = "0.4.42", optional = true, default-features = false, features = [
     "clock",
 ] }
 # JSON persistence
-serde_json = { version = "1.0", optional = true }
+serde_json = { version = "1.0.45", optional = true }
 # Virtual table
 csv = { version = "1.1", optional = true }
 # Url persistence
@@ -169,35 +174,31 @@ url = { version = "2.1", optional = true }
 fallible-iterator = "0.3"
 fallible-streaming-iterator = "0.1"
 # Uuid persistence
-uuid = { version = "1.0", optional = true }
+uuid = { version = "1.28", optional = true }
 smallvec = "1.6.1"
 # WIP comptime checks
-rusqlite-macros = { path = "rusqlite-macros", version = "0.4.3", optional = true }
-
-[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
-libsqlite3-sys = { path = "libsqlite3-sys", version = "0.38.1" }
+rusqlite-macros = { path = "rusqlite-macros", version = "0.4.4", optional = true }
+libsqlite3-sys = { path = "libsqlite3-sys", version = "0.40.0" }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-libsqlite3-sys = { path = "libsqlite3-sys", version = "0.38.1", optional = true }
-sqlite-wasm-rs = { version = ">=0.5.1, <0.7.0", default-features = false, optional = true }
 chrono = { version = "0.4.42", optional = true, default-features = false, features = ["wasmbind"] }
-jiff = { version = "0.2", optional = true, default-features = false, features = ["js"] }
+jiff = { version = "1.0", optional = true, default-features = false, features = ["js"] }
 time = { version = "0.3.47", optional = true, features = ["wasm-bindgen"] }
-uuid = { version = "1.0", optional = true, features = ["js"] }
+uuid = { version = "1.28", optional = true, features = ["js"] }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
 # Something is dependent on them, we use feature to override it.
-sqlite-wasm-rs = { version = ">=0.5.1, <0.7.0", default-features = false }
-uuid = { version = "1.0", features = ["js"] }
+sqlite-wasm-rs = { version = ">=0.7.0, <0.8.0", default-features = false }
+uuid = { version = "1.28", features = ["js"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
-wasm-bindgen-test = "0.3.54"
-wasm-bindgen = "0.2.104"
+wasm-bindgen-test = "0.3.78"
+wasm-bindgen = "0.2.128"
 
 [dev-dependencies]
 doc-comment = "0.3"
 tempfile = "3.1.0"
 regex = "1.5.5"
-uuid = { version = "1.0", features = ["v4"] }
+uuid = { version = "1.28", features = ["v4"] }
 unicase = "2.6.0"
 self_cell = "1.1.0"
 # Use `bencher` over criterion because it builds much faster,

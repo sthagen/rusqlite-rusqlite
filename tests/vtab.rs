@@ -22,6 +22,7 @@ fn test_dummy_module() -> rusqlite::Result<()> {
         /// Base class. Must be first
         base: sqlite3_vtab,
     }
+    unsafe impl Send for DummyTab {}
 
     unsafe impl<'vtab> VTab<'vtab> for DummyTab {
         type Aux = ();
@@ -66,7 +67,7 @@ fn test_dummy_module() -> rusqlite::Result<()> {
         fn filter(
             &mut self,
             _idx_num: c_int,
-            _idx_str: Option<&str>,
+            _idx_str: Option<&CStr>,
             _args: &Filters<'_>,
         ) -> Result<()> {
             self.row_id = 1;
